@@ -110,7 +110,7 @@ VibePorter's exact UI masks are carried here. FSR 3.1 comes from the AMD Fidelit
 their authors, and VI-Patch (ZiZc3), the method of the menu tab: [reference, Credits](docs/REFERENCE.md#credits).
 FGNG contains nothing of Lossless Scaling.
 
-This fork: PSVIETHOA. The profiles of 01.003.001 are jamesst20's
+This fork: Script. The profiles of 01.003.001 are jamesst20's
 ([PR #281](https://github.com/Swordpdf/ps5-fgng/pull/281)). The settings page's design pass used the
 [unslop](https://github.com/heydamir/unslop) skill by Damir Sokolovsky (CC BY 4.0).
 
