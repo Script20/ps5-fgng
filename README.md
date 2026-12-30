@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/banner.png" alt="FGNG, FrameGen NextGeneration, fixed by PSVIETHOA: 30 to 60, 40 to 120 and 60 to 120 frames a second" width="100%">
+  <img src="docs/readme/banner.png" alt="FGNG, FrameGen NextGeneration, fixed by Script: 30 to 60, 40 to 120 and 60 to 120 frames a second" width="100%">
 </p>
 
 <p align="center"><b>English</b> · <a href="README.vi.md">Tiếng Việt</a></p>
