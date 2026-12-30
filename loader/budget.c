@@ -32,13 +32,16 @@ static unsigned long long mib(uint64_t bytes)
     return (unsigned long long)(bytes >> 20);
 }
 
-int ng_budget_tick(const struct ng_game *g, pid_t pid, uint64_t base, ng_budget_rd rd, char *out, size_t cap)
+int ng_budget_tick(const struct ng_game *g, pid_t pid, uint64_t base, ng_budget_rd rd, uint64_t budget_override,
+                   char *out, size_t cap)
 {
     const struct ng_budget_use *u = &g->budget_use;
     B.known = u->in_use != 0;
     if (!B.known || B.proved < 0)
         return 0;
     B.tick++;
+    if (!B.proved && budget_override)
+        B.proved = 1; /* hidden code: the code proofs cannot be read, the profile's budget is taken */
     if (!B.proved) {
         for (unsigned i = 0; i < sizeof u->proof / sizeof u->proof[0] && u->proof[i].bytes; i++) {
             uint8_t now[8];
@@ -57,10 +60,12 @@ int ng_budget_tick(const struct ng_game *g, pid_t pid, uint64_t base, ng_budget_
     uint8_t on = 0, refused = 0;
     if (rd(pid, base + u->in_use, &in_use, 8) != 0 || rd(pid, base + u->most, &most, 8) != 0 ||
         rd(pid, base + u->on, &on, 1) != 0 || rd(pid, base + u->refused, &refused, 1) != 0 ||
-        rd(pid, base + g->budget_at[0], &budget, 8) != 0) {
+        (!budget_override && rd(pid, base + g->budget_at[0], &budget, 8) != 0)) {
         B.failed++;
         return 0;
     }
+    if (budget_override)
+        budget = budget_override;
     B.looks++;
     B.in_use = in_use, B.most = most, B.budget = budget, B.on = on, B.refused = refused;
     B.refused_looks += refused != 0;

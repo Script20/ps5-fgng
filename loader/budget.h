@@ -43,9 +43,12 @@ void ng_budget_reset(void);
 /* One look, at each of the loader's ticks while the core stays in the game `pid`, loaded at `base`, since the game's
  * start (ng_budget_reset). The profile's proofs are read first, once; while one
  * cannot be read the places are not read (asked again at the next look), and when one holds other bytes they are never
- * read in this game. A look whose reads fail changes nothing and says nothing. Returns the length of a line for
- * blackbox.txt in out, 0 = none */
-int ng_budget_tick(const struct ng_game *g, pid_t pid, uint64_t base, ng_budget_rd rd, char *out, size_t cap);
+ * read in this game. A look whose reads fail changes nothing and says nothing. budget_override: 0 = the budget is read
+ * from the code (budget_at[0]); else this value is taken as the budget and the code proofs are not read (hidden code,
+ * firmware 14.xx retail: the code cannot be read; the value is the profile's budget_value). Returns the length of a
+ * line for blackbox.txt in out, 0 = none */
+int ng_budget_tick(const struct ng_game *g, pid_t pid, uint64_t base, ng_budget_rd rd, uint64_t budget_override,
+                   char *out, size_t cap);
 
 /* the line for status.txt (none for a game whose places NG does not know, or before the first look); returns its
  * length */

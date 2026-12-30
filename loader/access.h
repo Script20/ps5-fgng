@@ -88,6 +88,9 @@ struct ng_access {
     pid_t code_pid;
     uint64_t code_lo, code_hi;
     unsigned reads_raw_running;
+    /* 1 in hidden-code mode (loader/xom.c): the page-table/direct-map way is never taken for a read or a write,
+     * because the code there is NPT-XO and a direct-map access to it faults the kernel (firmware 14.xx retail) */
+    int no_raw;
 };
 
 #define NG_ACCESS_MARK 0xa5u
@@ -96,13 +99,13 @@ struct ng_access {
  * before the call */
 static inline int ng_access_raw_ok(const struct ng_access *a, pid_t pid)
 {
-    return a->os->stopped(pid) == 1 && !a->os->gone(pid) && a->os->proc_ok(pid);
+    return !a->no_raw && a->os->stopped(pid) == 1 && !a->os->gone(pid) && a->os->proc_ok(pid);
 }
 
 /* the raw way may be taken for a read of the running game's own code: struct ng_access code_pid */
 static inline int ng_access_raw_code(const struct ng_access *a, pid_t pid, uint64_t at, size_t n)
 {
-    return a->code_hi && pid == a->code_pid && at >= a->code_lo && at < a->code_hi && n <= a->code_hi - at &&
+    return !a->no_raw && a->code_hi && pid == a->code_pid && at >= a->code_lo && at < a->code_hi && n <= a->code_hi - at &&
            !a->os->gone(pid) && a->os->proc_ok(pid);
 }
 

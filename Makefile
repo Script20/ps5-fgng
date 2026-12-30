@@ -47,7 +47,7 @@ LIFE_C     := loader/life.c loader/blackbox.c
 # the game profiles, one for each version: their patch tables and Settings tabs point at them
 GAME_C     := games/gta6/01.002.001/game.c games/gta6/01.003.001/game.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c $(GAME_C) $(COMMON_C) $(PATCH_C) \
-              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c loader/budget.c $(WEB_C)
+              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c loader/budget.c loader/xom.c $(WEB_C)
 
 .PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch gen-card
 all: gen test shaders core test-inject loader check-release

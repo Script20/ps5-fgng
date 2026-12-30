@@ -48,6 +48,7 @@
 #include "place.h"
 #include "text.h"
 #include "undo.h"
+#include "xom.h"
 
 #define AUTHID_DEBUGGER 0x4800000000010003ull
 #define NG_REGISTER_WAIT_S 90 /* the launch's wait for the game's register call, once the hook is in */
@@ -83,6 +84,132 @@ static uint32_t pad_blob_at(void)
 static uint32_t apply_room(void)
 {
     return pad_blob_at() + ng_padstub_bin_len;
+}
+
+/* --- hidden code (firmware 14.xx retail: NPT-XO): NG's four pieces go into an anonymous page of the game's instead of
+ * the code padding (loader/xom.c). They are built here and written before that page is made executable --- */
+
+static int build_flip_stub(uint64_t shared_at, uint8_t *blob)
+{
+    const uint64_t mark = NG_STUB_PLACEHOLDER;
+    int marks = 0;
+    memcpy(blob, ng_stub_bin, ng_stub_bin_len);
+    for (unsigned i = 0; i + 8 <= ng_stub_bin_len; i++)
+        if (!memcmp(blob + i, &mark, 8)) {
+            memcpy(blob + i, &shared_at, 8);
+            marks++;
+        }
+    return marks == 1;
+}
+
+static int build_apply_piece(uint64_t apply_at, uint64_t live_at, uint8_t *blob, size_t cap)
+{
+    const unsigned size_off = ng_live_stub_offset(ng_applystub_bin_len);
+    const unsigned len = apply_piece_len();
+    if (len > cap)
+        return 0;
+    memset(blob, 0, len);
+    memcpy(blob, ng_applystub_bin, ng_applystub_bin_len);
+    memcpy(blob + size_off, ng_sizestub_bin, ng_sizestub_bin_len);
+    const uint64_t mark = NG_APPLYSTUB_PLACEHOLDER, size_mark = NG_SIZESTUB_PLACEHOLDER;
+    int marks = 0, size_marks = 0;
+    for (unsigned i = 0; i + 8 <= ng_applystub_bin_len; i++)
+        if (!memcmp(blob + i, &mark, 8)) {
+            memcpy(blob + i, &apply_at, 8);
+            marks++;
+        }
+    for (unsigned i = size_off; i + 8 <= len; i++)
+        if (!memcmp(blob + i, &size_mark, 8)) {
+            memcpy(blob + i, &live_at, 8);
+            size_marks++;
+        }
+    return marks == 1 && size_marks == 1;
+}
+
+static int build_pad_stub(uint64_t pad_at, uint8_t *blob)
+{
+    const uint64_t mark = NG_PADSTUB_PLACEHOLDER;
+    int marks = 0;
+    memcpy(blob, ng_padstub_bin, ng_padstub_bin_len);
+    for (unsigned i = 0; i + 8 <= ng_padstub_bin_len; i++)
+        if (!memcmp(blob + i, &mark, 8)) {
+            memcpy(blob + i, &pad_at, 8);
+            marks++;
+        }
+    return marks == 1;
+}
+
+/* the hidden-code wrapper for the game's big direct-memory allocation: sceKernelAllocateDirectMemory(searchStart,
+ * searchEnd, len, align, type, physOut), or the second allocator the game's 6 GiB call goes through. When len is the
+ * game's GPU budget (budget_value, 6236 MiB on a base PS5) it asks for the lowered one (budget_lowered, 5212 MiB) and
+ * forwards to the original; every other call is forwarded unchanged. The gpumem patch cannot be written into hidden
+ * code, and with 6236 MiB requested the allocation fails once NG's display blocks are taken (it is the allocation the
+ * game stops on). 40 bytes:
+ *   48 b8 <old>        movabs rax, old
+ *   48 39 c2           cmp rdx, rax          (the 3rd argument, len)
+ *   75 0d              jne +13
+ *   48 b8 <lowered>    movabs rax, lowered
+ *   48 89 c2           mov rdx, rax
+ *   48 b8 <orig>       movabs rax, orig
+ *   ff e0              jmp rax */
+static uint64_t game_budget_old, game_budget_lower; /* the profile's budget_value / budget_lowered for the allocator hook */
+static void build_alloc_hook(uint8_t *b, uint64_t old_len, uint64_t lower_len, uint64_t orig)
+{
+    b[0] = 0x48, b[1] = 0xb8, memcpy(b + 2, &old_len, 8);
+    b[10] = 0x48, b[11] = 0x39, b[12] = 0xc2;
+    b[13] = 0x75, b[14] = 0x0d;
+    b[15] = 0x48, b[16] = 0xb8, memcpy(b + 17, &lower_len, 8);
+    b[25] = 0x48, b[26] = 0x89, b[27] = 0xc2;
+    b[28] = 0x48, b[29] = 0xb8, memcpy(b + 30, &orig, 8);
+    b[38] = 0xff, b[39] = 0xe0;
+}
+
+/* opens the game's anonymous code page (callIn mmap, while the game is held) and puts NG's pieces into it: the
+ * register blob, the flip stub, the upscaler's piece and the controller's blob (+ the allocator wrapper when
+ * alloc_orig != 0); then makes it executable. 0 = ok */
+static int xom_scaffold(pid_t pid, uint64_t base, uint64_t shared_at, uint64_t alloc_orig)
+{
+    if (ng_xom_sealed() && ng_xom_pid() == pid)
+        return 0;
+    if (!ng_xom_open(pid, base))
+        return -1;
+    const size_t need = ng_regstub_bin_len > ng_stub_bin_len
+                            ? (ng_regstub_bin_len > apply_piece_len() ? ng_regstub_bin_len : apply_piece_len())
+                            : (ng_stub_bin_len > apply_piece_len() ? ng_stub_bin_len : apply_piece_len());
+    uint8_t *buf = malloc(need);
+    int ok = buf != NULL && ng_regstub_bin_len <= NG_XOM_OFF_FLIP && ng_stub_bin_len <= NG_XOM_OFF_APPLY - NG_XOM_OFF_FLIP &&
+             apply_piece_len() <= NG_XOM_OFF_PAD - NG_XOM_OFF_APPLY && ng_padstub_bin_len <= NG_XOM_OFF_ALLOC - NG_XOM_OFF_PAD &&
+             40 <= NG_XOM_BYTES - NG_XOM_OFF_ALLOC;
+    if (ok) {
+        const uint64_t launch_at = shared_at + NG_LAUNCH_OFFSET, rmark = NG_REGSTUB_PLACEHOLDER;
+        int rmarks = 0;
+        memcpy(buf, ng_regstub_bin, ng_regstub_bin_len);
+        for (unsigned i = 0; i + 8 <= ng_regstub_bin_len; i++)
+            if (!memcmp(buf + i, &rmark, 8)) {
+                memcpy(buf + i, &launch_at, 8);
+                rmarks++;
+            }
+        ok = rmarks == 1 && ng_xom_put(NG_XOM_OFF_REG, buf, ng_regstub_bin_len) == 0;
+    }
+    if (ok) {
+        ok = build_flip_stub(shared_at, buf) && ng_xom_put(NG_XOM_OFF_FLIP, buf, ng_stub_bin_len) == 0;
+    }
+    if (ok) {
+        ok = build_apply_piece(shared_at + NG_APPLY_OFFSET, shared_at + NG_LIVE_OFFSET, buf, need) &&
+             ng_xom_put(NG_XOM_OFF_APPLY, buf, apply_piece_len()) == 0;
+    }
+    if (ok) {
+        ok = build_pad_stub(shared_at + NG_PAD_OFFSET, buf) && ng_xom_put(NG_XOM_OFF_PAD, buf, ng_padstub_bin_len) == 0;
+    }
+    if (ok && alloc_orig) {
+        uint8_t hook[40];
+        build_alloc_hook(hook, game_budget_old, game_budget_lower, alloc_orig);
+        ok = ng_xom_put(NG_XOM_OFF_ALLOC, hook, sizeof hook) == 0;
+    }
+    free(buf);
+    if (!ok)
+        return -1;
+    return ng_xom_seal();
 }
 
 /* the launch's plan for the probe's two pieces (ng_inject_launch): their places held in the launch stop; the probe of
@@ -143,6 +270,8 @@ static int rd(pid_t pid, uint64_t at, void *buf, size_t n)
 {
     if (pid == gone_pid)
         return -1;
+    if (ng_xom_is_hidden(pid))
+        acc.no_raw = 1;
     if (ng_access_rd(&acc, pid, at, buf, n) == 0)
         return 0;
     if (pid != watch_pid)
@@ -161,6 +290,8 @@ static int ui_rd(pid_t pid, uint64_t at, void *buf, size_t n)
 {
     if (pid == gone_pid)
         return -1;
+    if (ng_xom_is_hidden(pid))
+        ui_acc.no_raw = 1;
     return ng_access_rd(&ui_acc, pid, at, buf, n) == 0 ? 0 : -1;
 }
 
@@ -172,6 +303,8 @@ static int live_rd(pid_t pid, uint64_t at, void *buf, size_t n)
 {
     if (pid == gone_pid)
         return -1;
+    if (ng_xom_is_hidden(pid))
+        live_acc.no_raw = 1;
     return ng_access_rd(&live_acc, pid, at, buf, n) == 0 ? 0 : -1;
 }
 
@@ -183,6 +316,8 @@ static int budget_rd(pid_t pid, uint64_t at, void *buf, size_t n)
 {
     if (pid == gone_pid)
         return -1;
+    if (ng_xom_is_hidden(pid))
+        budget_acc.no_raw = 1;
     return ng_access_rd(&budget_acc, pid, at, buf, n) == 0 ? 0 : -1;
 }
 
@@ -194,6 +329,8 @@ int ng_inject_watch_rd(pid_t pid, uint64_t at, void *buf, size_t n)
 {
     if (pid == gone_pid)
         return -1;
+    if (ng_xom_is_hidden(pid))
+        watch_acc.no_raw = 1;
     return ng_access_rd(&watch_acc, pid, at, buf, n) == 0 ? 0 : -1;
 }
 
@@ -213,6 +350,8 @@ static int live_wr_sys(pid_t pid, uint64_t at, const void *buf, size_t n)
 {
     if (pid == gone_pid || !ng_fence_ok(&acc.fence, pid, live_rd, gone))
         return -1;
+    if (ng_xom_is_hidden(pid))
+        sys_acc.no_raw = 1;
     return ng_access_wr(&sys_acc, live_rd, pid, at, buf, n) == 0 ? 0 : -1;
 }
 
@@ -249,12 +388,32 @@ int ng_inject_access_status(char *out, size_t cap)
 }
 
 /* a write never crosses a page border in one piece, and is read back. Into a fenced game (one whose core may run:
- * loader/fence.h) each piece is checked right before it goes */
+ * loader/fence.h) each piece is checked right before it goes. In hidden-code mode every write is a checked data write
+ * through the page tables and the direct map (loader/xom.c): an executable page is refused, never touched */
+static unsigned xom_wr_logged;
 static int wr(pid_t pid, uint64_t at, const void *buf, size_t n)
 {
     if (pid == gone_pid)
         return -1;
     last_wr.at = at, last_wr.n = n, last_wr.ms = ng_bb_ms();
+    if (ng_xom_is_hidden(pid)) {
+        acc.no_raw = 1;
+        if (ng_xom_active() && ng_xom_pid() == pid) {
+            if (ng_xom_region_contains(at, n)) {
+                last_wr.ok = 1; /* NG's code page: written and sealed at the launch (loader/xom.c) */
+                return 0;
+            }
+            if (!ng_fence_ok(&acc.fence, pid, rd, gone)) {
+                last_wr.ok = 0;
+                return -1;
+            }
+            last_wr.ok = ng_xom_write(pid, at, buf, n) == 0;
+            if (!last_wr.ok && !xom_wr_logged++)
+                ng_bb_nosync("game pid %d: hidden-code write at %#llx (%zu bytes) refused: %s", (int)pid,
+                             (unsigned long long)at, n, ng_xom_last_why());
+            return last_wr.ok ? 0 : -1;
+        }
+    }
     last_wr.ok = ng_access_wr(&acc, rd, pid, at, buf, n) == 0;
     return last_wr.ok ? 0 : -1;
 }
@@ -524,8 +683,39 @@ static int register_shape(const struct ng_game *g, pid_t pid, uint64_t base)
     return jump[0] == 0xff && jump[1] == 0x25 && base + g->register_stub + 6 + (int64_t)rel == base + g->register_slot;
 }
 
+/* Hidden code (14.xx retail): the version from data only. A title named by one profile is that one; with two, the
+ * executable mapping's size (KERN_PROC_VMMAP end - base) is the profile's pad_hi; failing that, the register slot's
+ * pointer (outside the image once linked). */
+static const struct ng_game *hidden_version_of(const char *title, pid_t pid, uint64_t base)
+{
+    int n = 0;
+    const struct ng_game *only = NULL;
+    for (unsigned g = 0; g < ng_game_count; g++)
+        if (ng_game_has_title(ng_games[g], title)) {
+            n++;
+            only = ng_games[g];
+        }
+    if (n == 1)
+        return only;
+    uint64_t code_end = 0;
+    if (ng_xom_exec_end(pid, base, &code_end))
+        for (unsigned g = 0; g < ng_game_count; g++)
+            if (ng_game_has_title(ng_games[g], title) && ng_games[g]->pad_hi && code_end == ng_games[g]->pad_hi)
+                return ng_games[g];
+    for (unsigned g = 0; g < ng_game_count; g++) {
+        if (!ng_game_has_title(ng_games[g], title) || !ng_games[g]->register_slot)
+            continue;
+        uint64_t s = 0;
+        if (rd(pid, base + ng_games[g]->register_slot, &s, 8) == 0 && s &&
+            (s < base || s >= base + ng_games[g]->image_end))
+            return ng_games[g];
+    }
+    return NULL;
+}
+
 /* Of the profiles that name `title`, the one whose version the running program is: the one whose register import has
- * its shape (register_shape). NULL while the program is not mapped yet, or when it is no version NG knows */
+ * its shape (register_shape). NULL while the program is not mapped yet, or when it is no version NG knows. On firmware
+ * 14.xx retail the code cannot be read at all: then only data is used (hidden_version_of). */
 static const struct ng_game *version_of(const char *title, pid_t pid, uint64_t base)
 {
     /* The version once found stays the process's: a read that fails later (the probe asks again) must not make it the
@@ -538,6 +728,17 @@ static const struct ng_game *version_of(const char *title, pid_t pid, uint64_t b
     if (!base)
         return NULL;
     const long long start = ng_inject_proc_start(pid);
+    if (ng_xom_hidden(pid, base)) {
+        ng_xom_note_hidden(pid, base);
+        acc.no_raw = ui_acc.no_raw = live_acc.no_raw = budget_acc.no_raw = watch_acc.no_raw = sys_acc.no_raw = 1;
+        acc.code_pid = pid, acc.code_lo = base, acc.code_hi = base;
+        if (known.game && known.pid == pid && start >= 0 && known.start == start && ng_game_has_title(known.game, title))
+            return known.game;
+        const struct ng_game *g = hidden_version_of(title, pid, base);
+        if (g)
+            known.pid = pid, known.start = start, known.game = g;
+        return g;
+    }
     if (known.game && known.pid == pid && start >= 0 && known.start == start && ng_game_has_title(known.game, title)) {
         /* `acc` may be new since (each launch begins with one): the range again, this version's code segment */
         acc.code_pid = pid, acc.code_lo = base, acc.code_hi = base + known.game->pad_hi;
@@ -830,6 +1031,10 @@ static uint64_t pad_import(struct ng_inject_result *r, const struct ng_game *gam
     int32_t rel = 0;
     if (!hook) {
         snprintf(r->pad_why, sizeof r->pad_why, "left alone at this start (pad_hook=0, for the PC test kit)");
+        return 0;
+    }
+    if (ng_xom_is_hidden(pid)) {
+        snprintf(r->pad_why, sizeof r->pad_why, "hidden code (14.xx XOM): the controller import is not checked");
         return 0;
     }
     snprintf(r->pad_why, sizeof r->pad_why, "%s", game->pad_stub ? "" : "not known for this game");
@@ -1151,7 +1356,8 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
             (r->launch.calls || (rd(pid, base + game->register_slot, &to, 8) == 0 && to >= base + game->pad_lo &&
                                  to < base + game->pad_hi))) {
             r->already = r->hooked = 1;
-            ng_gametab_attach(game, &(struct ng_patch_io){ pid, base, rd, wr });
+            if (!ng_xom_is_hidden(pid))
+                ng_gametab_attach(game, &(struct ng_patch_io){ pid, base, rd, wr });
             return NG_INJ_OK;
         }
         memset(&r->launch, 0, sizeof r->launch);
@@ -1247,53 +1453,68 @@ look:
             return spare_refused(pid, base, spare_at, state, first, mod, 0, r->why, sizeof r->why);
         }
     }
-    const uint32_t pad_bytes = game->pad_hi - game->pad_lo;
-    uint8_t *pad = malloc(pad_bytes);
-    if (!pad || rd(pid, base + game->pad_lo, pad, pad_bytes) != 0) {
-        free(pad);
-        STOP(NG_INJ_INTERNAL, "the game's code padding cannot be read");
-    }
-    /* NG's pieces in the code padding, planned together before any of them is written (loader/patch.c
-     * ng_patch_plan_pad): the launch blob, the flip stub and the upscaler's piece the probe writes later, and the menu's
-     * code. One at a time (before), the launch blob could take the room the flip stub needed (beta1: a padding partly in
-     * use, "no free place of 1912 bytes"). The places of the probe's two are held in the stop below. With no room for
-     * all, Anti-Lag's blob goes first when that keeps the menu's code at the level the menu's code out reaches, else the
-     * menu's code (the rows stay out), then the blob; with no room for the other three nothing is written: frame generation is off for this start and the
-     * game runs as it ships */
-    const struct ng_patch_io pio = { pid, base, rd, wr };
-    struct ng_place_piece pc[NG_PLACE_PIECES] = { { "launch blob", ng_regstub_bin_len, 0 },
-                                                  { "flip stub", ng_stub_bin_len, 0 },
-                                                  { "upscaler piece", apply_room(), 0 },
-                                                  { "menu code", ng_gametab_code_bytes(game, &pio), 0 } };
-    const uint32_t menu_asked = pc[3].bytes;
+    const int hidden = ng_xom_is_hidden(pid);
+    uint32_t place = 0, apply_place = 0, menu_at = 0, menu_asked = 0, flip_blob_at = 0, flip_blob_bytes = 0;
+    int pad_room = 1;
+    uint64_t stub_at = 0, alloc_slot_at = 0;
     char menu_why[200] = "";
-    /* the fallbacks (which of the menu's code and Anti-Lag's blob goes first) and the places kept clear of the XML
-     * lines and the built-in patches: loader/patch.c */
-    const int planned_level = ng_patch_plan_launch(game, pad, pc, apply_piece_len(), menu_why, sizeof menu_why);
-    free(pad);
-    if (planned_level < 0)
-        STOP(NG_INJ_NO_ROOM, "%s: the game runs as it ships", ng_patch_pad_room());
-    const int pad_room = pc[2].bytes == apply_room();
-    const uint32_t place = pc[0].at;
-    const uint64_t stub_at = base + place;
+    if (hidden) {
+        /* the game's code cannot be read or written (14.xx retail): NG's pieces go into an anonymous page of the game,
+         * built and sealed in the stop below (loader/xom.c); no menu code, no patches into code */
+    } else {
+        const uint32_t pad_bytes = game->pad_hi - game->pad_lo;
+        uint8_t *pad = malloc(pad_bytes);
+        if (!pad || rd(pid, base + game->pad_lo, pad, pad_bytes) != 0) {
+            free(pad);
+            STOP(NG_INJ_INTERNAL, "the game's code padding cannot be read");
+        }
+        /* NG's pieces in the code padding, planned together before any of them is written (loader/patch.c
+         * ng_patch_plan_pad): the launch blob, the flip stub and the upscaler's piece the probe writes later, and the
+         * menu's code. One at a time (before), the launch blob could take the room the flip stub needed (beta1: a
+         * padding partly in use, "no free place of 1912 bytes"). The places of the probe's two are held in the stop
+         * below. With no room for all, Anti-Lag's blob goes first when that keeps the menu's code at the level the
+         * menu's code out reaches, else the menu's code (the rows stay out), then the blob; with no room for the other
+         * three nothing is written: frame generation is off for this start and the game runs as it ships */
+        const struct ng_patch_io pio = { pid, base, rd, wr };
+        struct ng_place_piece pc[NG_PLACE_PIECES] = { { "launch blob", ng_regstub_bin_len, 0 },
+                                                      { "flip stub", ng_stub_bin_len, 0 },
+                                                      { "upscaler piece", apply_room(), 0 },
+                                                      { "menu code", ng_gametab_code_bytes(game, &pio), 0 } };
+        menu_asked = pc[3].bytes, menu_at = pc[3].at;
+        /* the fallbacks (which of the menu's code and Anti-Lag's blob goes first) and the places kept clear of the XML
+         * lines and the built-in patches: loader/patch.c */
+        const int planned_level = ng_patch_plan_launch(game, pad, pc, apply_piece_len(), menu_why, sizeof menu_why);
+        free(pad);
+        if (planned_level < 0)
+            STOP(NG_INJ_NO_ROOM, "%s: the game runs as it ships", ng_patch_pad_room());
+        pad_room = pc[2].bytes == apply_room();
+        place = pc[0].at, apply_place = pc[2].at;
+        flip_blob_at = pc[1].at, flip_blob_bytes = pc[1].bytes;
+        stub_at = base + place;
+    }
 
     /* the game's memory budget: every place must hold the known value, and the game must not have used it yet
-     * (it reads it after it registered its buffers) */
-    int budget_n = 0, budget_ok = game->budget_value != 0;
-    for (; budget_n < 12 && game->budget_at[budget_n]; budget_n++) {
-        uint64_t v = 0;
-        if (rd(pid, base + game->budget_at[budget_n], &v, 8) != 0 || v != game->budget_value)
+     * (it reads it after it registered its buffers). Hidden code: these are code bytes and cannot be read or written;
+     * the budget stays as it ships and NG's blocks are tried all the same (the game's own allocator decides). */
+    int budget_n = 0, budget_ok = 0;
+    if (!hidden) {
+        budget_ok = game->budget_value != 0;
+        for (; budget_n < 12 && game->budget_at[budget_n]; budget_n++) {
+            uint64_t v = 0;
+            if (rd(pid, base + game->budget_at[budget_n], &v, 8) != 0 || v != game->budget_value)
+                budget_ok = 0;
+        }
+        if (!budget_n)
             budget_ok = 0;
     }
-    if (!budget_n)
-        budget_ok = 0;
 
     l.magic = NG_LAUNCH_MAGIC;
     l.fn_register = original;
     l.direct_end = (uint64_t)sceKernelGetDirectMemorySize();
     l.block_bytes = game->display_bytes;
-    l.blocks_want = budget_ok ? NG_LAUNCH_BLOCKS : 0; /* no room made in the game: nothing is taken */
+    l.blocks_want = (budget_ok || hidden) ? NG_LAUNCH_BLOCKS : 0; /* no room made in the game: nothing is taken */
     l.display_want = NG_LAUNCH_SHOWN;
+
 
     uint8_t stub[0x1000];
     if (ng_regstub_bin_len > sizeof stub)
@@ -1336,6 +1557,36 @@ look:
         ng_bb("launch: pid %d did not stop in time and runs on: nothing written", (int)pid);
         ng_stop_why(r->why, sizeof r->why, hold_fails, &stop_seen);
         return NG_INJ_WRITE;
+    }
+    if (hidden) {
+        /* the game is held: NG's code page (anonymous memory in the game through kstuff's remote call) is written and
+         * made executable before the register slot points at it. No game code is touched (loader/xom.c).
+         * Also the allocator hook: the game's 6.2 GiB request must be lowered by 1 GiB like the gpumem patch does;
+         * the big call goes through a second direct-memory allocator whose import slot is 0x9d8 past the register
+         * slot (01.002.001: 0xa3eb400, ps5-mvfg's allocmon), resolved to a library function before NG's stop */
+        uint64_t alloc_orig = 0;
+        alloc_slot_at = base + game->register_slot + 0x9d8u;
+        if (rd(pid, alloc_slot_at, &alloc_orig, 8) != 0 || !alloc_orig ||
+            (alloc_orig >= base && alloc_orig < base + game->image_end)) {
+            ng_bb("launch: hidden code: the second allocator's GOT slot at %#llx holds %#llx: not a resolved library "
+                  "function", (unsigned long long)alloc_slot_at, (unsigned long long)alloc_orig);
+            resume(pid);
+            STOP(NG_INJ_WRITE, "hidden code (14.xx XOM): the game's big allocator is not resolved yet at %#llx (%#llx)",
+                 (unsigned long long)alloc_slot_at, (unsigned long long)alloc_orig);
+        }
+        ng_bb_nosync("launch: hidden code (14.xx XOM): big-allocator GOT slot at %#llx holds %#llx", (unsigned long long)alloc_slot_at,
+                     (unsigned long long)alloc_orig);
+        game_budget_old = game->budget_value, game_budget_lower = game->budget_lowered;
+        if (xom_scaffold(pid, base, shared_at, alloc_orig) != 0) {
+            const char *why = ng_xom_last_why();
+            ng_bb("launch: hidden code: the code page could not be made: %s", why);
+            resume(pid);
+            STOP(NG_INJ_WRITE, "hidden code (14.xx XOM): the game's code page could not be made: %s", why);
+        }
+        stub_at = ng_xom_game() + NG_XOM_OFF_REG;
+        ng_bb_nosync("launch: hidden code (14.xx XOM): code page at %#llx; no code padding, no game patches, the memory "
+                     "budget is not lowered; %u blocks wanted",
+                     (unsigned long long)ng_xom_game(), (unsigned)NG_LAUNCH_BLOCKS);
     }
     /* The console and the mode this start is made for, now that the game runs (the caller: the settings, the preset,
      * the patches' settings): the direct memory this process reads is the console's only with a game there, and the
@@ -1408,6 +1659,20 @@ look:
     }
     r->wrote = 1; /* from here on NG's pieces may be in the game (loader/life.c: the skip marker) */
     int ok = wr(pid, launch_at, &l, sizeof l) == 0 && wr(pid, stub_at, stub, ng_regstub_bin_len) == 0;
+    if (ok && hidden) {
+        /* hook the game's big direct-memory allocator: requests for the full budget (6236 MiB) are asked for as the
+         * lowered one (5212 MiB) by NG_XOM_OFF_ALLOC's wrapper, like the gpumem patch does for the 10 code constants */
+        const uint64_t hook_at = ng_xom_game() + NG_XOM_OFF_ALLOC;
+        const int okh = wr(pid, alloc_slot_at, &hook_at, 8) == 0;
+        uint64_t back = 0;
+        const int seen = okh && rd(pid, alloc_slot_at, &back, 8) == 0 && back == hook_at;
+        ng_bb_nosync("launch: hidden code (14.xx XOM): big-allocator slot %#llx -> %#llx (wrapper: %llu MiB becomes %llu "
+                     "MiB): %s", (unsigned long long)alloc_slot_at, (unsigned long long)hook_at,
+                     (unsigned long long)(game->budget_value >> 20), (unsigned long long)(game->budget_lowered >> 20),
+                     seen ? "in" : "FAILED");
+        if (!seen)
+            ok = 0;
+    }
     uint64_t now = 0;
     ok = ok && rd(pid, slot, &now, 8) == 0 && now == original;
     if (ok && budget_ok)
@@ -1459,31 +1724,36 @@ look:
      * patch may change any planned place, the menu's code's included (loader/patch.c keep_hit, apply_one). The probe
      * takes them while they still are held, else it searches */
     memset(&planned, 0, sizeof planned);
-    if (ok) {
+    if (ok && !hidden) {
         planned.pid = pid, planned.start = r->pid_start, planned.pad_room = pad_room;
-        planned.stub = (struct ng_place_hold){ base + pc[1].at, pc[1].bytes, 0, 0, 0, 0 };
-        planned.apply = (struct ng_place_hold){ base + pc[2].at, pad_room ? pad_blob_at() : apply_piece_len(), pad_blob_at(),
+        planned.stub = (struct ng_place_hold){ base + flip_blob_at, flip_blob_bytes, 0, 0, 0, 0 };
+        planned.apply = (struct ng_place_hold){ base + apply_place, pad_room ? pad_blob_at() : apply_piece_len(), pad_blob_at(),
                                                 pad_room ? ng_padstub_bin_len : 0, 0, 0 };
         ng_bb_nosync("launch: about to hold the places planned for the flip stub at %#llx and the upscaler's piece at "
                      "%#llx (the menu's code %#x)", (unsigned long long)planned.stub.at,
-                     (unsigned long long)planned.apply.at, pc[3].at);
+                     (unsigned long long)planned.apply.at, menu_at);
         if (ng_place_hold(&planned.stub, pid, wr) != 0 || ng_place_hold(&planned.apply, pid, wr) != 0)
             ng_bb_nosync("launch: the planned places could not all be held: the probe searches again");
     }
     /* the game's own patches and the players' XML patches, in the same stop, only with NG's hook in (some are made for
-     * NG's mode); each all or none (loader/patch.c) */
-    if (ok) {
+     * NG's mode); each all or none (loader/patch.c). Hidden code: skipped (they live in executable pages) */
+    if (ok && !hidden) {
         ng_bb_nosync("launch: about to write the game patches and the XML patches");
         ng_patch_launch(game, &(struct ng_patch_io){ pid, base, rd, wr }, (long long)l.direct_end, r->budget_places, place,
                         ng_regstub_bin_len);
+    } else if (ok && hidden) {
+        ng_bb_nosync("launch: hidden code (14.xx XOM): the game patches and the XML patches are skipped");
     }
     /* FGNG's rows in the game's Settings menu: the same stop, all or none, clear of the places the probe's two pieces
-     * will take (loader/gametab.c) */
-    if (ok) {
+     * will take (loader/gametab.c). Hidden code: the rows need code in the padding, so they are skipped */
+    if (ok && !hidden) {
         ng_bb_nosync("launch: about to write FGNG's rows into the game's Settings menu");
         if (menu_asked) /* the place planned with the others (after decide(): ng_gametab_prepare clears it) */
-            ng_gametab_plan(pc[3].at, menu_why);
+            ng_gametab_plan(menu_at, menu_why);
         ng_gametab_launch(game, &(struct ng_patch_io){ pid, base, rd, wr }, ng_stub_bin_len, apply_room());
+    } else if (ok && hidden) {
+        ng_bb_nosync("launch: hidden code (14.xx XOM): the Settings menu rows are skipped (the settings page and "
+                     "settings.txt still set everything)");
     }
     ng_bb_nosync("launch: about to resume pid %d (writes %s)", (int)pid, ok ? "all in" : "failed, the slot unchanged");
     resume(pid);
@@ -1854,17 +2124,22 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         STOP(NG_INJ_NO_GAME, "the game's base address is not known to the system");
     if (version_of(found_title, pid, base) != game) /* find_game had only the title's first profile */
         STOP(NG_INJ_OTHER_VERSION, "the game's version could not be told");
+    const int hidden = ng_xom_is_hidden(pid);
+    if (hidden)
+        ng_bb("probe: hidden code (14.xx XOM): the game's code cannot be read or written; data-only mode");
     live_pid = pid, live_pid_start = pid_start;
     const struct ng_live_io live = { pid, base, live_rd, wr, live_wr_sys, live_hold, live_resume, sleep_ms, live_note };
 
     /* 2 */
-    uint8_t jump[6];
-    int32_t rel;
-    if (rd(pid, base + game->flip_stub, jump, 6) != 0 || jump[0] != 0xff || jump[1] != 0x25)
-        STOP(NG_INJ_OTHER_VERSION, "the flip import is not where version %s has it", game->version);
-    memcpy(&rel, jump + 2, 4);
-    if (base + game->flip_stub + 6 + (int64_t)rel != base + game->flip_slot)
-        STOP(NG_INJ_OTHER_VERSION, "the flip import uses another slot than version %s", game->version);
+    if (!hidden) {
+        uint8_t jump[6];
+        int32_t rel;
+        if (rd(pid, base + game->flip_stub, jump, 6) != 0 || jump[0] != 0xff || jump[1] != 0x25)
+            STOP(NG_INJ_OTHER_VERSION, "the flip import is not where version %s has it", game->version);
+        memcpy(&rel, jump + 2, 4);
+        if (base + game->flip_stub + 6 + (int64_t)rel != base + game->flip_slot)
+            STOP(NG_INJ_OTHER_VERSION, "the flip import uses another slot than version %s", game->version);
+    }
 
     /* 3 */
     const uint64_t slot = base + game->flip_slot;
@@ -1887,6 +2162,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
 
     /* 4 */
     const uint64_t shared_at = base + game->shared_at;
+    if (hidden && !(ng_xom_active() && ng_xom_pid() == pid)) { /* a bare attach: the page is mapped now, sealed in the stop */
+        if (!ng_xom_open(pid, base))
+            STOP(NG_INJ_WRITE, "hidden code (14.xx XOM): %s", ng_xom_last_why());
+    }
     if (sizeof(struct ng_shared) > NG_LAUNCH_OFFSET || NG_LAUNCH_OFFSET + sizeof(struct ng_launch) > game->shared_bytes ||
         NG_FX_OFFSET + sizeof(struct ng_fx_block) > game->shared_bytes)
         STOP(NG_INJ_INTERNAL, "the shared block does not fit the profile");
@@ -1913,47 +2192,49 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
 
     /* 5 */
     const uint32_t pad_bytes = game->pad_hi - game->pad_lo;
-    uint8_t *pad = malloc(pad_bytes);
-    if (!pad || rd(pid, base + game->pad_lo, pad, pad_bytes) != 0) {
-        free(pad);
-        STOP(NG_INJ_INTERNAL, "the game's code padding cannot be read");
-    }
-    /* a place for each blob (the flip stub, the upscaler's): the ones the launch planned and held, while they still hold
-     * only NG's held bytes or are zero again (planned_free); else a search, as before the plan (the free stretches are
-     * short once patches are in) */
-    const int plan_ours = planned.pid == pid && planned.start == pid_start && planned.stub.piece;
-    ng_patch_mark_pad(game, pad, ng_stub_bin_len);
-    uint32_t place = 0;
-    int apply_planned = 0;
-    if (plan_ours && planned_free(&planned.stub, pid))
-        place = (uint32_t)(planned.stub.at - base);
-    else
-        place = ng_place(game, pad, ng_stub_bin_len);
-    uint32_t apply_place = 0;
-    int pad_room = 1;
-    if (place) {
-        memset(pad + (place - game->pad_lo), 0xcc, ng_stub_bin_len); /* taken, for the second search */
-        if (plan_ours && planned_free(&planned.apply, pid)) {
-            apply_place = (uint32_t)(planned.apply.at - base);
-            pad_room = planned.pad_room, apply_planned = 1;
-        } else {
-            apply_place = ng_place(game, pad, apply_room());
-            if (!apply_place) { /* the upscaler's piece alone: frame generation keeps its place, Anti-Lag goes */
-                apply_place = ng_place(game, pad, apply_piece_len());
-                pad_room = 0;
+    const int plan_ours = !hidden && planned.pid == pid && planned.start == pid_start && planned.stub.piece;
+    uint32_t place = 0, apply_place = 0;
+    int apply_planned = 0, pad_room = 1;
+    if (hidden) {
+        pad_slot = 0; /* the controller read's slot is checked in code (pad_import): not hooked with hidden code */
+    } else {
+        uint8_t *pad = malloc(pad_bytes);
+        if (!pad || rd(pid, base + game->pad_lo, pad, pad_bytes) != 0) {
+            free(pad);
+            STOP(NG_INJ_INTERNAL, "the game's code padding cannot be read");
+        }
+        /* a place for each blob (the flip stub, the upscaler's): the ones the launch planned and held, while they still
+         * hold only NG's held bytes or are zero again (planned_free); else a search, as before the plan (the free
+         * stretches are short once patches are in) */
+        ng_patch_mark_pad(game, pad, ng_stub_bin_len);
+        if (plan_ours && planned_free(&planned.stub, pid))
+            place = (uint32_t)(planned.stub.at - base);
+        else
+            place = ng_place(game, pad, ng_stub_bin_len);
+        if (place) {
+            memset(pad + (place - game->pad_lo), 0xcc, ng_stub_bin_len); /* taken, for the second search */
+            if (plan_ours && planned_free(&planned.apply, pid)) {
+                apply_place = (uint32_t)(planned.apply.at - base);
+                pad_room = planned.pad_room, apply_planned = 1;
+            } else {
+                apply_place = ng_place(game, pad, apply_room());
+                if (!apply_place) { /* the upscaler's piece alone: frame generation keeps its place, Anti-Lag goes */
+                    apply_place = ng_place(game, pad, apply_piece_len());
+                    pad_room = 0;
+                }
+            }
+            if (apply_place && !pad_room && pad_slot) {
+                pad_slot = 0;
+                snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
             }
         }
-        if (apply_place && !pad_room && pad_slot) {
-            pad_slot = 0;
-            snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
-        }
+        free(pad);
     }
-    free(pad);
     /* an earlier run's live render block stays while the game's size entry points into that run's piece, which stays
      * in the padding for the game's life (loader/live.c): there may be no room for a second piece then */
     uint64_t live_magic = 0;
     const int live_kept = rd(pid, shared_at + NG_LIVE_OFFSET, &live_magic, 8) == 0 && live_magic == NG_LIVE_MAGIC;
-    if (!place || !apply_place) { /* what is in the way: NG's own XML writes are not "other mods" */
+    if (!hidden && (!place || !apply_place)) { /* what is in the way: NG's own XML writes are not "other mods" */
         char in_way[96];
         /* the padding as it is now, named (padding= is the launch's: the room found then was taken since) */
         uint8_t *raw = malloc(pad_bytes);
@@ -1967,7 +2248,9 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
              live_kept ? "an earlier run's live render piece stays there for the game's life: start the game again"
                        : in_way);
     }
-    const uint64_t stub_at = base + place, apply_stub_at = base + apply_place, apply_at = shared_at + NG_APPLY_OFFSET;
+    const uint64_t stub_at = hidden ? ng_xom_game() + NG_XOM_OFF_FLIP : base + place;
+    const uint64_t apply_stub_at = hidden ? ng_xom_game() + NG_XOM_OFF_APPLY : base + apply_place;
+    const uint64_t apply_at = shared_at + NG_APPLY_OFFSET;
     const uint64_t pad_stub_at = apply_stub_at + pad_blob_at(), pad_at = shared_at + NG_PAD_OFFSET;
 
     /* the upscaler in use (read only). Early (`held`: the core goes in for the intro's logo, frame generation waits):
@@ -2053,6 +2336,16 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         }
         ng_bb("probe: pid %d did not stop in time and runs on: nothing written", (int)pid);
         STOP(NG_INJ_WRITE, "the game could not be stopped for the core's writes, so nothing was written");
+    }
+    if (hidden && (!ng_xom_sealed() || ng_xom_pid() != pid)) {
+        if (xom_scaffold(pid, base, shared_at, 0) != 0) {
+            const char *why = ng_xom_last_why();
+            resume(pid);
+            free(stub);
+            ng_bb("probe: hidden code (14.xx XOM): the code page could not be made: %s", why);
+            STOP(NG_INJ_WRITE, "hidden code (14.xx XOM): the game's code page could not be made: %s", why);
+        }
+        ng_bb_nosync("probe: hidden code (14.xx XOM): code page sealed at %#llx", (unsigned long long)ng_xom_game());
     }
     /* the one line with fsync while the game is held: the whole plan (loader/blackbox.h) */
     ng_bb("probe: stopped; about to look up the system's functions, then write the text block, the shared block at "
@@ -2155,7 +2448,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         hk.taken.piece = planned.apply.piece, hk.taken.pad = planned.apply.pad;
     if (ok && !held)
         hooks_in(r, &hk);
-    if (ok && held) {
+    if (ok && held && !hidden) {
         hk.taken.piece = pad_room ? pad_blob_at() : apply_piece_len();
         hk.taken.pad = pad_room ? ng_padstub_bin_len : 0;
         if (ng_place_hold(&hk.taken, pid, wr) != 0)
@@ -2350,7 +2643,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             { /* the game's own count of its GPU memory, for a report (loader/budget.h): read only, by its own reader
                * (its own counts, game_access_budget=; a failed read is no black box line and ends nothing) */
                 char said[400];
-                if (ng_budget_tick(game, pid, base, budget_rd, said, sizeof said) > 0)
+                if (ng_budget_tick(game, pid, base, budget_rd, hidden ? game->budget_value : 0, said, sizeof said) > 0)
                     ng_bb("%s", said);
             }
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
@@ -2525,7 +2818,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             pro_told(r, game, pid, base);
             /* the place held since the core went in: still NG's bytes, or another tool wrote there meanwhile (then
              * neither blob goes in, and nothing of it is cleared at the end) */
-            if (ng_place_still_held(&hk.taken, pid, rd)) {
+            if (hidden || ng_place_still_held(&hk.taken, pid, rd)) { /* hidden code: the piece is NG's anonymous page */
                 hooks_in(r, &hk);
             } else {
                 r->place_lost = 1;

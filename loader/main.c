@@ -56,8 +56,8 @@ uint64_t sceKernelGetTscFrequency(void);
 #define NG_SCREEN_MEASURE_WAIT_MS 120000 /* the longest a notification waits for the display measure once the waits after
                                           * the launch are over (screen_wait_end) */
 #define NG_MVFG_DIR "/data/ps5-fg" /* ps5-mvfg's folder: its lock files are read (loader/life.c), nothing else */
-#define NG_VERSION  "1.0.0-psvh1-lsfg4"
-#define NG_FIXED_BY "PSVIETHOA" /* this fork's fixes on FGNG 1.0.0 by bsk193 and Sword (README.md) */
+#define NG_VERSION  "1.0.0-lsfg4-retail"
+#define NG_FIXED_BY "Script" /* this fork's fixes on FGNG 1.0.0 by bsk193 and Sword (README.md) */
 #define NG_LAUNCH_WAIT_S 600u
 
 #ifdef NG_DEBUG_BUILD
