@@ -25,7 +25,6 @@
 > [!NOTE]
 > **This is a fork, fixed by Script.** Original folk by: [PSVIETHOA](https://github.com/thanhsondev/ps5-fgng). It adds firmware 14.42, the game's 01.003.001 beside
 > 01.002.001, and repacked and translated copies. FGNG itself is by bsk193 and Sword:
-> [Swordpdf/ps5-fgng](https://github.com/Swordpdf/ps5-fgng). What changed: [docs/PSVIETHOA.md](docs/PSVIETHOA.md).
 
 ## Settings
 
