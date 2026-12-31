@@ -4,7 +4,7 @@
 
 <p align="center"><b>English</b>
 <p align="center">
-  <a href="https://github.com/Script20/ps5-fgng/releases/latest"><img src="https://img.shields.io/github/v/release/thanhsondev/ps5-fgng?style=flat-square&color=0000ff&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Script20/ps5-fgng/releases/latest"><img src="https://img.shields.io/github/v/release/Script20/ps5-fgng?style=flat-square&color=0000ff&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3a3a40?style=flat-square" alt="License: GPL-3.0"></a>
   <img src="https://img.shields.io/badge/firmware-up%20to%2014.42-3a3a40?style=flat-square" alt="Firmware up to 14.42">
   <img src="https://img.shields.io/badge/game-01.002.001%20%C2%B7%2001.003.001-3a3a40?style=flat-square" alt="Game 01.002.001 and 01.003.001">
