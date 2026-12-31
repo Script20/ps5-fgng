@@ -1034,7 +1034,20 @@ static uint64_t pad_import(struct ng_inject_result *r, const struct ng_game *gam
         return 0;
     }
     if (ng_xom_is_hidden(pid)) {
-        snprintf(r->pad_why, sizeof r->pad_why, "hidden code (14.xx XOM): the controller import is not checked");
+        /* hidden code: the import's jump in the game's code cannot be read, so the profile's pad_slot is used and its
+         * value is checked here (non-empty, outside the game's image); pad_check then confirms it is the system's
+         * scePadReadState by the kernel's own lookup. The slot is data, in the read-only import page the register and
+         * flip slots live in, and the hook goes in through the checked data writer (loader/xom.c) */
+        if (!game->pad_slot)
+            snprintf(r->pad_why, sizeof r->pad_why, "not known for this game");
+        else if (rd(pid, base + game->pad_slot, original, 8) != 0 || !*original)
+            snprintf(r->pad_why, sizeof r->pad_why, "its slot cannot be read or is empty");
+        else if (*original >= base && *original < base + game->image_end)
+            snprintf(r->pad_why, sizeof r->pad_why, "it is hooked already (another mod is in this game)");
+        else {
+            r->pad_why[0] = 0;
+            return base + game->pad_slot;
+        }
         return 0;
     }
     snprintf(r->pad_why, sizeof r->pad_why, "%s", game->pad_stub ? "" : "not known for this game");
@@ -2195,9 +2208,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     const int plan_ours = !hidden && planned.pid == pid && planned.start == pid_start && planned.stub.piece;
     uint32_t place = 0, apply_place = 0;
     int apply_planned = 0, pad_room = 1;
-    if (hidden) {
-        pad_slot = 0; /* the controller read's slot is checked in code (pad_import): not hooked with hidden code */
-    } else {
+    if (!hidden) { /* hidden code: the controller read's slot is checked by data only (pad_import above) */
         uint8_t *pad = malloc(pad_bytes);
         if (!pad || rd(pid, base + game->pad_lo, pad, pad_bytes) != 0) {
             free(pad);
@@ -2251,7 +2262,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     const uint64_t stub_at = hidden ? ng_xom_game() + NG_XOM_OFF_FLIP : base + place;
     const uint64_t apply_stub_at = hidden ? ng_xom_game() + NG_XOM_OFF_APPLY : base + apply_place;
     const uint64_t apply_at = shared_at + NG_APPLY_OFFSET;
-    const uint64_t pad_stub_at = apply_stub_at + pad_blob_at(), pad_at = shared_at + NG_PAD_OFFSET;
+    const uint64_t pad_stub_at = hidden ? ng_xom_game() + NG_XOM_OFF_PAD : apply_stub_at + pad_blob_at();
+    const uint64_t pad_at = shared_at + NG_PAD_OFFSET;
 
     /* the upscaler in use (read only). Early (`held`: the core goes in for the intro's logo, frame generation waits):
      * its object and the controller's import are read at the release, the game may not have made them yet */

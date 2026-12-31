@@ -1,10 +1,9 @@
 <p align="center">
-  <img src="docs/readme/banner.png" alt="FGNG, FrameGen NextGeneration: frame generation for PS5 and PS5 Pro. 30 → 60, 40 → 120, 60 → 120 with MOTION, FSR 3.1 and LSFG 4.0" width="100%">
+  <img src="docs/readme/banner.png" alt="FGNG, FrameGen NextGeneration, fixed by Script: 30 to 60, 40 to 120 and 60 to 120 frames a second" width="100%">
 </p>
 
 <p align="center"><b>English</b>
 <p align="center">
-  <a href="https://github.com/Script20/ps5-fgng/releases/latest"><img src="https://img.shields.io/github/v/release/Script20/ps5-fgng?style=flat-square&color=0000ff&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3a3a40?style=flat-square" alt="License: GPL-3.0"></a>
   <img src="https://img.shields.io/badge/firmware-up%20to%2014.42-3a3a40?style=flat-square" alt="Firmware up to 14.42">
   <img src="https://img.shields.io/badge/game-01.002.001%20%C2%B7%2001.003.001-3a3a40?style=flat-square" alt="Game 01.002.001 and 01.003.001">
@@ -23,8 +22,9 @@
 </p>
 
 > [!NOTE]
-> **This is a fork, fixed by Script.** Forked from: [PSVIETHOA](https://github.com/thanhsondev/ps5-fgng). Original project: [Swordpdf](https://github.com/Swordpdf/ps5-fgng). This adds firmware 14.42, the game's 01.003.001 beside
-> 01.002.001, and repacked and translated copies. FGNG itself is by bsk193 and Sword.
+> **This is a fork, fixed by Script.** It adds firmware 14.42, the game's 01.003.001 beside
+> 01.002.001, and repacked and translated copies. FGNG itself is by bsk193 and Sword:
+> [Swordpdf/ps5-fgng](https://github.com/Swordpdf/ps5-fgng). What changed: [docs/PSVIETHOA.md](docs/PSVIETHOA.md).
 
 ## Settings
 
@@ -50,9 +50,10 @@
 
 | File | What it is |
 |---|---|
-| [**ps5-fg-ng-1.0.1-retail.elf**](https://github.com/Script20/ps5-fgng/releases/tag/1.0.1-retail) | FGNG with LSFG 4.0 in MOTION's place. Needs [a pack you make yourself](#lossless-scaling-lsfg-40) |
+| [**ps5-fg-ng-1.0.0-psvh1.elf**](https://github.com/thanhsondev/ps5-fgng/releases/download/v1.0.0-psvh1/ps5-fg-ng-1.0.0-psvh1.elf) | **FGNG**, with MOTION and FSR3 |
+| [**ps5-fg-ng-1.0.0-psvh1-lsfg4.elf**](https://github.com/thanhsondev/ps5-fgng/releases/download/v1.0.0-psvh1/ps5-fg-ng-1.0.0-psvh1-lsfg4.elf) | FGNG with LSFG 4.0 in MOTION's place. Needs [a pack you make yourself](#lossless-scaling-lsfg-40) |
 
-Send one. The [release page](https://github.com/Script20/ps5-fgng/releases/latest) has the checksums and says what has run on a console.
+Send one of the two, not both. The [release page](https://github.com/thanhsondev/ps5-fgng/releases/latest) has the checksums and says what has run on a console.
 
 ## Getting started
 
@@ -60,7 +61,7 @@ You need a jailbroken PS5 or PS5 Pro with an ELF loader on port 9021, **ShadowMo
 01.002.001 (PPSA38500) or 01.003.001 (PPSA01547 or PPSA38500).
 
 1. Close the game and send the `.elf` to port 9021, or put it in your payload manager's autoload after ShadowMount+.
-2. Wait for the message that ends in **Fixed by Script**, then start the game.
+2. Wait for the message that ends in **Fixed by PSVIETHOA**, then start the game.
 3. Pause: Settings > **FGNG Settings**. The **Auto** preset picks the frame rates for your console and screen.
 
 Send the file again after the console restarts. **Updating**, also from the official FGNG: close the game and send the new
@@ -88,13 +89,15 @@ it is heavy on the GPU; FSR3 stays one setting away. Measurements: [docs/LSFG4.m
 `/data/ps5-fg-ng/status.txt` says what FGNG did and why. `report.zip` beside it is what a report needs; it holds no account
 name, IP address or console id. See the [known issues](docs/REFERENCE.md#known-issues) first.
 
+Problems with this fork go to [PSVIETHOA](https://psviethoa.com), not to the original authors.
+
 ## Building and the source
 
 `make all` builds everything and runs the tests on a PC; the [reference](docs/REFERENCE.md#build) lists the tools.
 `loader/` is the file you send, `core/` runs in the game, `shaders/` holds the generators' GPU code.
 
 `main` is the source of the LSFG 4.0 file. The source of the file without it is the tag
-[1.0.1-retail](https://github.com/Script20/ps5-fgng/tree/1.0.1-retail).
+[v1.0.0-psvh1](https://github.com/thanhsondev/ps5-fgng/tree/v1.0.0-psvh1).
 
 ## Credits
 

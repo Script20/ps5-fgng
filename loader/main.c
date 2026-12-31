@@ -43,6 +43,7 @@
 #include "uiscan.h"
 #include "text.h"
 #include "web.h"
+#include "xom.h"
 #include "../core/text.h" /* the sunset picture's head, for the settings page */
 
 uint64_t sceKernelGetTscFrequency(void);
@@ -1189,7 +1190,8 @@ static int debugger_wait(const struct ng_cfg *cfg)
     ng_life_debugger(s);
     if (!s)
         return 1;
-    ng_note(NG_NOTE_INFO, "frame generation comes in %d seconds (a debugger payload is running). Keep playing.", s);
+    ng_note(NG_NOTE_INFO, "frame generation comes in %d seconds (a debugger payload is running). Keep playing.\nMode: %s",
+            s, lr.pid > 0 && ng_xom_is_hidden(lr.pid) ? "XOM" : "Non-XOM");
     const pid_t pid = ng_inject_game();
     for (int i = 0; i < s * 2; i++) {
         nap(500);
@@ -1228,7 +1230,8 @@ static int held_step(void)
     const int r = ng_life_hold_step(&hold_wait, now_ms(), ng_life_port_taken, s);
     if (r == 2) {
         ng_bb("frame generation waits %d s more: ps5debug's port is taken", s);
-        ng_note(NG_NOTE_INFO, "frame generation comes in %d seconds (a debugger payload is running). Keep playing.", s);
+        ng_note(NG_NOTE_INFO, "frame generation comes in %d seconds (a debugger payload is running). Keep playing.\nMode: %s",
+                s, lr.pid > 0 && ng_xom_is_hidden(lr.pid) ? "XOM" : "Non-XOM");
         return 0;
     }
     if (r == 1 && hold_wait.free_ms < 0)
