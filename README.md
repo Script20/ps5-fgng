@@ -15,16 +15,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/thanhsondev/ps5-fgng/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/Script20/ps5-fgng/releases/latest"><b>Download</b></a> ·
   <a href="#getting-started"><b>Getting started</b></a> ·
   <a href="#lossless-scaling-lsfg-40"><b>LSFG 4.0</b></a> ·
   <a href="docs/REFERENCE.md"><b>Reference</b></a>
 </p>
 
 > [!NOTE]
-> **This is a fork, fixed by Script.** It adds firmware 14.42, the game's 01.003.001 beside
+> **This is a fork, fixed by Script.** Forked from: [PSVIETHOA](https://github.com/thanhsondev/ps5-fgng). Original project: [Swordpdf](https://github.com/Swordpdf/ps5-fgng). This It adds firmware 14.42, the game's 01.003.001 beside
 > 01.002.001, and repacked and translated copies. FGNG itself is by bsk193 and Sword:
-> [Swordpdf/ps5-fgng](https://github.com/Swordpdf/ps5-fgng). What changed: [docs/PSVIETHOA.md](docs/PSVIETHOA.md).
+> [Swordpdf/ps5-fgng](https://github.com/Swordpdf/ps5-fgng).
 
 ## Settings
 
@@ -50,10 +50,9 @@
 
 | File | What it is |
 |---|---|
-| [**ps5-fg-ng-1.0.0-psvh1.elf**](https://github.com/thanhsondev/ps5-fgng/releases/download/v1.0.0-psvh1/ps5-fg-ng-1.0.0-psvh1.elf) | **FGNG**, with MOTION and FSR3 |
-| [**ps5-fg-ng-1.0.0-psvh1-lsfg4.elf**](https://github.com/thanhsondev/ps5-fgng/releases/download/v1.0.0-psvh1/ps5-fg-ng-1.0.0-psvh1-lsfg4.elf) | FGNG with LSFG 4.0 in MOTION's place. Needs [a pack you make yourself](#lossless-scaling-lsfg-40) |
+| [**ps5-fg-ng-1.0.1-retail.elf**](https://github.com/Script20/ps5-fgng/releases/tag/1.0.1-retail) | FGNG with LSFG 4.0 in MOTION's place. Needs [a pack you make yourself](#lossless-scaling-lsfg-40) |
 
-Send one of the two, not both. The [release page](https://github.com/thanhsondev/ps5-fgng/releases/latest) has the checksums and says what has run on a console.
+Use this. The [release page](https://github.com/Script20/ps5-fgng/releases/tag/1.0.1-retail) has the checksums and says what has run on a console.
 
 ## Getting started
 
@@ -61,7 +60,7 @@ You need a jailbroken PS5 or PS5 Pro with an ELF loader on port 9021, **ShadowMo
 01.002.001 (PPSA38500) or 01.003.001 (PPSA01547 or PPSA38500).
 
 1. Close the game and send the `.elf` to port 9021, or put it in your payload manager's autoload after ShadowMount+.
-2. Wait for the message that ends in **Fixed by PSVIETHOA**, then start the game.
+2. Wait for the message that ends in **Fixed by Script**, then start the game.
 3. Pause: Settings > **FGNG Settings**. The **Auto** preset picks the frame rates for your console and screen.
 
 Send the file again after the console restarts. **Updating**, also from the official FGNG: close the game and send the new
@@ -89,26 +88,24 @@ it is heavy on the GPU; FSR3 stays one setting away. Measurements: [docs/LSFG4.m
 `/data/ps5-fg-ng/status.txt` says what FGNG did and why. `report.zip` beside it is what a report needs; it holds no account
 name, IP address or console id. See the [known issues](docs/REFERENCE.md#known-issues) first.
 
-Problems with this fork go to [PSVIETHOA](https://psviethoa.com), not to the original authors.
-
 ## Building and the source
 
 `make all` builds everything and runs the tests on a PC; the [reference](docs/REFERENCE.md#build) lists the tools.
 `loader/` is the file you send, `core/` runs in the game, `shaders/` holds the generators' GPU code.
 
 `main` is the source of the LSFG 4.0 file. The source of the file without it is the tag
-[v1.0.0-psvh1](https://github.com/thanhsondev/ps5-fgng/tree/v1.0.0-psvh1).
+[1.0.1-retail](https://github.com/Script20/ps5-fgng/tree/1.0.1-retail).
 
 ## Credits
 
-FGNG is written by [bsk193](https://github.com/bsk193) and [Sword](https://github.com/Swordpdf). It follows
+Original project FGNG is written by [bsk193](https://github.com/bsk193) and [Sword](https://github.com/Swordpdf). It follows
 [ps5-mvfg](https://github.com/Swordpdf/ps5-fgng/tree/v0.9) (this repository, named ps5-mvfg, up to v0.9) and its
 [contributors](https://github.com/Swordpdf/ps5-fgng/tree/v0.9#contributors): arctco's FSR3 and Anti-Lag pacer and
 VibePorter's exact UI masks are carried here. FSR 3.1 comes from the AMD FidelityFX SDK (MIT). The game patches and
 their authors, and VI-Patch (ZiZc3), the method of the menu tab: [reference, Credits](docs/REFERENCE.md#credits).
 FGNG contains nothing of Lossless Scaling.
 
-This fork: Script. The profiles of 01.003.001 are jamesst20's
+This fork: Script. The profiles of 01.003.001 are from jamesst20's
 ([PR #281](https://github.com/Swordpdf/ps5-fgng/pull/281)). The settings page's design pass used the
 [unslop](https://github.com/heydamir/unslop) skill by Damir Sokolovsky (CC BY 4.0).
 
